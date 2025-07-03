@@ -1,0 +1,7 @@
+{
+  "/coach/page": "app/coach/page.js",
+  "/summarizer/page": "app/summarizer/page.js",
+  "/quiz/page": "app/quiz/page.js",
+  "/page": "app/page.js",
+  "/api/groq/plan/route": "app/api/groq/plan/route.js"
+}
