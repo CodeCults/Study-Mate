@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import Groq from 'groq-sdk';
+import { createRouteHandlerClient } from '@supabase/auth-helpers-nextjs';
+import { cookies } from 'next/headers';
 
 export async function POST(request) {
     try {
@@ -9,6 +11,12 @@ export async function POST(request) {
         // Basit format kontrolü
         if (!goals || !goals.hedef) {
             return NextResponse.json({ error: 'Hedef sınav gereklidir.' }, { status: 400 });
+        }
+
+        const supabase = createRouteHandlerClient({ cookies });
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) {
+            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
         console.log('Plan oluşturuluyor...', goals);
@@ -22,13 +30,13 @@ export async function POST(request) {
         } else {
             subjectsString = 'Genel ders çalışması';
         }
-
         const prompt = `
             You are a world-class AI Study Coach. Your task is to generate a highly personalized 7-day study plan based on the student's detailed information.
 
             **STUDENT PROFILE & GOALS:**
             - **Target Exam:** ${goals.hedef}
-            - **Subjects to Focus On:** ${subjectsString}
+            - **Subjects & Details:** ${subjectsString}
+            - **Difficult Subjects:** ${goals.zorlandigiDersler || 'None specified'}
             - **Daily Study Capacity:** Approximately ${goals.hours || '3'} hours.
             - **Topics to Catch Up On (Priority):** ${goals.eksikKonular || 'None'}
             - **Preferred Study Style:** ${goals.stil}
@@ -79,7 +87,10 @@ export async function POST(request) {
 
         console.log('Plan başarıyla oluşturuldu');
 
-        return NextResponse.json({ plan });
+        const { data, error } = await supabase.from('weekly_plans').insert([{ user_id: session.user.id, goals: goals, plan_data: plan }]).select();
+        if (error) console.error('Supabase insert error:', error);
+
+        return NextResponse.json({ plan, savedData: data });
 
     } catch (error) {
         console.error('Full GROQ or server error:', error);
