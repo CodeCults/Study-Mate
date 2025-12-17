@@ -1,8 +1,8 @@
-import './globals.css';
+import './globals.css'
 
 export const metadata = {
-  title: 'Study Mate - AI Destekli Çalışma Asistanı',
-  description: 'Yapay zeka destekli kişiselleştirilmiş çalışma planları, quiz ve not özetleme özellikleriyle başarıya ulaş',
+  title: 'StudyMate - AI Destekli Çalışma Asistanı',
+  description: 'Yapay zeka destekli çalışma asistanınla başarıya giden yolu keşfet',
 }
 
 export default function RootLayout({ children }) {

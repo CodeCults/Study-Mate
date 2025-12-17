@@ -1,248 +1,313 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Header from '../../components/Header';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import supabase from '../../lib/supabase-client';
-import { useRouter, useSearchParams } from 'next/navigation';
-
-const steps = [
-  'Hedef Sınav',
-  'Zorlandığınız Dersler',
-  'Günlük Çalışma Süresi',
-  'Geçen Haftadan Kalan Konular',
-  'Çalışma Tarzı',
-];
-
-const studyStyles = [
-  'Pomodoro (Kısa Molalı)',
-  'Uzun Oturumlar',
-];
+import { useRouter } from 'next/navigation';
 
 const CoachPage = () => {
   const [user, setUser] = useState(null);
-  const [step, setStep] = useState(0);
-  const [form, setForm] = useState({
-    hedef: '',
-    zorDersler: '',
-    gunlukSure: '',
-    eksikKonular: '',
-    stil: studyStyles[0],
-  });
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [inputValue, setInputValue] = useState('');
+  const [isTyping, setIsTyping] = useState(false);
+  const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [plan, setPlan] = useState(null);
-  const [planLoading, setPlanLoading] = useState(false);
-  const [planError, setPlanError] = useState('');
+  const [conversationData, setConversationData] = useState({});
+  const messagesEndRef = useRef(null);
   const router = useRouter();
-  const searchParams = useSearchParams();
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
       setUser(session?.user ?? null);
+      if (!session?.user) {
+        router.push('/login');
+      }
     });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_, session) => {
       setUser(session?.user ?? null);
     });
     return () => subscription.unsubscribe();
-  }, []);
+  }, [router]);
 
-  // Plan oluşturma adımı
+  // İlk mesaj
   useEffect(() => {
-    const shouldGenerate = searchParams?.get('plan') === 'generate';
-    if (!shouldGenerate || !user) return;
-    const generatePlan = async () => {
-      setPlanLoading(true);
-      setPlanError('');
-      try {
-        // En güncel goals kaydını al
-        const { data: plans, error: fetchError } = await supabase
-          .from('weekly_plans')
-          .select('*')
-          .eq('user_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(1);
-        if (fetchError || !plans || plans.length === 0) throw new Error('Hedefler bulunamadı.');
-        const goals = plans[0].goals;
-        // Groq API'ye gönder
-        const response = await fetch('/api/groq/plan', {
+    if (user && messages.length === 0) {
+      setTimeout(() => {
+        addAIMessage("Merhaba! 👋 Ben senin kişisel Eğitim Koçunum. Sana özel, mükemmel bir haftalık çalışma planı hazırlamak için birkaç soru soracağım. Hazır mısın?");
+      }, 500);
+    }
+  }, [user]);
+
+  // Auto scroll
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isTyping]);
+
+  const addAIMessage = (text) => {
+    setMessages(prev => [...prev, { type: 'ai', text, timestamp: new Date() }]);
+  };
+
+  const addUserMessage = (text) => {
+    setMessages(prev => [...prev, { type: 'user', text, timestamp: new Date() }]);
+  };
+
+  const handleSend = async () => {
+    if (!inputValue.trim() || isTyping) return;
+
+    const userMessage = inputValue.trim();
+    addUserMessage(userMessage);
+    setInputValue('');
+    setIsTyping(true);
+
+    try {
+      // API'ye mesaj gönder
+      const response = await fetch('/api/groq/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: userMessage,
+          conversationHistory: messages,
+          conversationData: conversationData,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (data.planReady) {
+        // Plan hazır, planı oluştur
+        setIsGeneratingPlan(true);
+        addAIMessage(data.response);
+        
+        // Plan oluşturma API'sine gönder
+        const planResponse = await fetch('/api/groq/plan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ goals }),
+          body: JSON.stringify({ goals: data.finalData }),
         });
-        const responseText = await response.text();
-        if (!response.ok) {
-          let errorMsg = 'Plan oluşturulamadı.';
-          try { errorMsg = JSON.parse(responseText).error || errorMsg; } catch (e) { errorMsg = responseText || errorMsg; }
-          throw new Error(errorMsg);
-        }
-        const data = JSON.parse(responseText);
-        setPlan(data.plan);
-        // Planı Supabase'e kaydet
-        await supabase.from('weekly_plans').update({ plan_data: data.plan }).eq('id', plans[0].id);
-      } catch (err) {
-        setPlanError(err.message || 'Bir hata oluştu.');
-      } finally {
-        setPlanLoading(false);
-      }
-    };
-    generatePlan();
-    // eslint-disable-next-line
-  }, [searchParams, user]);
 
-  const handleChange = (e) => {
-    setForm({ ...form, [e.target.name]: e.target.value });
-  };
+        const planData = await planResponse.json();
+        setPlan(planData.plan);
+        setIsGeneratingPlan(false);
 
-  const handleNext = () => {
-    setError('');
-    // Basit validasyon
-    if (step === 0 && !form.hedef.trim()) return setError('Hedef sınavı girin.');
-    if (step === 1 && !form.zorDersler.trim()) return setError('Zorlandığınız dersleri girin.');
-    if (step === 2 && (!form.gunlukSure || isNaN(form.gunlukSure))) return setError('Günlük çalışma süresi (saat) girin.');
-    setStep((s) => s + 1);
-  };
-
-  const handleBack = () => {
-    setError('');
-    setStep((s) => s - 1);
-  };
-
-  const handleSubmit = async () => {
-    setIsLoading(true);
-    setError('');
-    try {
-      if (!user) throw new Error('Giriş yapmalısınız.');
-      // Supabase'e kaydet
-      const { error } = await supabase.from('weekly_plans').insert([
-        {
-          user_id: user.id,
-          goals: {
-            hedef: form.hedef,
-            zorlandigiDersler: form.zorDersler,
-            hours: form.gunlukSure,
-            eksikKonular: form.eksikKonular,
-            stil: form.stil,
+        // Supabase'e kaydet
+        await supabase.from('weekly_plans').insert([
+          {
+            user_id: user.id,
+            goals: data.finalData,
+            plan_data: planData.plan,
           },
-          plan_data: null,
-        },
-      ]);
-      if (error) throw error;
-      // Plan oluşturma adımına yönlendir
-      router.push('/coach?plan=generate');
-    } catch (err) {
-      setError(err.message || 'Bir hata oluştu.');
-    } finally {
-      setIsLoading(false);
+        ]);
+      } else {
+        // Devam eden sohbet
+        setTimeout(() => {
+          addAIMessage(data.response);
+          setConversationData(data.conversationData);
+          setIsTyping(false);
+        }, 800);
+      }
+    } catch (error) {
+      console.error('Chat error:', error);
+      addAIMessage('Üzgünüm, bir hata oluştu. Lütfen tekrar deneyin.');
+      setIsTyping(false);
     }
   };
 
-  const renderStep = () => {
-    switch (step) {
-      case 0:
-        return (
-          <div>
-            <label className="block text-lg font-medium text-gray-300 mb-4">Hedef Sınavınız nedir?</label>
-            <input name="hedef" value={form.hedef} onChange={handleChange} className="w-full bg-primary-dark rounded-xl p-3 border border-white/10" placeholder="örn: YKS, AYT, KPSS" />
-          </div>
-        );
-      case 1:
-        return (
-          <div>
-            <label className="block text-lg font-medium text-gray-300 mb-4">Zorlandığınız dersler?</label>
-            <input name="zorDersler" value={form.zorDersler} onChange={handleChange} className="w-full bg-primary-dark rounded-xl p-3 border border-white/10" placeholder="örn: Matematik, Fizik" />
-          </div>
-        );
-      case 2:
-        return (
-          <div>
-            <label className="block text-lg font-medium text-gray-300 mb-4">Günlük ortalama çalışma süreniz (saat)?</label>
-            <input name="gunlukSure" type="number" value={form.gunlukSure} onChange={handleChange} className="w-full bg-primary-dark rounded-xl p-3 border border-white/10" placeholder="örn: 3" />
-          </div>
-        );
-      case 3:
-        return (
-          <div>
-            <label className="block text-lg font-medium text-gray-300 mb-4">Geçen haftadan kalan konular?</label>
-            <input name="eksikKonular" value={form.eksikKonular} onChange={handleChange} className="w-full bg-primary-dark rounded-xl p-3 border border-white/10" placeholder="örn: Türev, Optik" />
-          </div>
-        );
-      case 4:
-        return (
-          <div>
-            <label className="block text-lg font-medium text-gray-300 mb-4">Çalışma tarzınız?</label>
-            <select name="stil" value={form.stil} onChange={handleChange} className="w-full bg-primary-dark rounded-xl p-3 border border-white/10">
-              {studyStyles.map((s) => <option key={s}>{s}</option>)}
-            </select>
-          </div>
-        );
-      default:
-        return null;
+  const handleKeyPress = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSend();
     }
   };
 
-  // Plan gösterimi
-  if (searchParams?.get('plan') === 'generate') {
+  if (!user) {
     return (
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
-        <Header />
-        <main className="max-w-3xl mx-auto px-4 py-12">
-          <div className="bg-secondary-dark rounded-2xl shadow-xl border border-white/10 p-8">
-            <h2 className="text-2xl font-bold text-white mb-6">Haftalık Çalışma Planınız</h2>
-            {planLoading && <div className="text-indigo-400">Planınız hazırlanıyor, lütfen bekleyin...</div>}
-            {planError && <div className="text-red-400">{planError}</div>}
-            {plan && (
-              <div className="mt-6">
-                {Object.entries(plan).map(([day, items]) => (
-                  <div key={day} className="mb-4">
-                    <div className="font-bold text-indigo-300 mb-2">{day}</div>
-                    <ul className="space-y-1">
-                      {items.map((item, i) => (
-                        <li key={i} className="text-gray-200 text-sm">{item.saat} — {item.ders} ({item.konu})</li>
-                      ))}
-                    </ul>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </main>
-      </motion.div>
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-indigo-400">Yükleniyor...</div>
+      </div>
     );
   }
 
   return (
-    <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }}>
+    <div className="min-h-screen flex flex-col">
       <Header />
-      <main className="max-w-lg mx-auto px-4 py-12">
-        <div className="bg-secondary-dark rounded-2xl shadow-xl border border-white/10 p-8">
-          <div className="mb-8">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-indigo-400 font-bold">Adım {step + 1} / {steps.length}</span>
-              <span className="text-gray-400">{steps[step]}</span>
+      
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 py-6 flex flex-col">
+        {/* Chat Header */}
+        <div className="bg-gradient-to-r from-indigo-600 to-purple-600 rounded-t-2xl p-4 shadow-lg">
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 bg-white/20 rounded-full flex items-center justify-center text-2xl">
+              🎓
             </div>
-            <div className="w-full bg-gray-700 rounded-full h-2">
-              <div className="bg-indigo-500 h-2 rounded-full" style={{ width: `${((step + 1) / steps.length) * 100}%` }}></div>
+            <div>
+              <h2 className="text-white font-bold text-lg">AI Eğitim Koçu</h2>
+              <p className="text-white/80 text-sm">
+                {isTyping ? 'yazıyor...' : 'Aktif'}
+              </p>
             </div>
-          </div>
-          {renderStep()}
-          {error && <div className="text-red-400 mt-4">{error}</div>}
-          <div className="flex justify-between mt-8">
-            {step > 0 && (
-              <button onClick={handleBack} className="bg-gray-600 text-white rounded-full px-6 py-2">Geri</button>
-            )}
-            {step < steps.length - 1 ? (
-              <button onClick={handleNext} className="bg-indigo-500 text-white rounded-full px-6 py-2 ml-auto">İleri</button>
-            ) : (
-              <button onClick={handleSubmit} disabled={isLoading} className="bg-green-500 text-white rounded-full px-6 py-2 ml-auto disabled:bg-gray-500">
-                {isLoading ? 'Kaydediliyor...' : 'Kaydet ve Plan Oluştur'}
-              </button>
-            )}
           </div>
         </div>
+
+        {/* Chat Messages */}
+        <div className="flex-1 bg-gray-900/50 backdrop-blur-sm border-x border-white/10 overflow-y-auto p-4 space-y-4 min-h-[500px] max-h-[600px]">
+          <AnimatePresence>
+            {messages.map((msg, idx) => (
+              <motion.div
+                key={idx}
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3 }}
+                className={`flex ${msg.type === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[75%] rounded-2xl px-4 py-3 ${
+                    msg.type === 'user'
+                      ? 'bg-gradient-to-r from-indigo-500 to-purple-600 text-white'
+                      : 'bg-gray-800 text-gray-100 border border-white/10'
+                  }`}
+                >
+                  <p className="text-sm leading-relaxed">{msg.text}</p>
+                  <span className="text-xs opacity-60 mt-1 block">
+                    {msg.timestamp.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+              </motion.div>
+            ))}
+          </AnimatePresence>
+
+          {isTyping && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              className="flex justify-start"
+            >
+              <div className="bg-gray-800 border border-white/10 rounded-2xl px-4 py-3">
+                <div className="flex gap-1">
+                  <span className="w-2 h-2 bg-gray-500 rounded-full animate-bounce"></span>
+                  <span className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></span>
+                  <span className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></span>
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {isGeneratingPlan && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="bg-gradient-to-r from-indigo-500/10 to-purple-500/10 border border-indigo-500/30 rounded-2xl p-6 text-center"
+            >
+              <div className="text-4xl mb-3">✨</div>
+              <p className="text-indigo-300 font-semibold">Planınız hazırlanıyor...</p>
+              <p className="text-gray-400 text-sm mt-2">Bu birkaç saniye sürebilir</p>
+            </motion.div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Input Area */}
+        {!plan && (
+          <div className="bg-gray-800/80 backdrop-blur-sm border-x border-b border-white/10 rounded-b-2xl p-4">
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={inputValue}
+                onChange={(e) => setInputValue(e.target.value)}
+                onKeyPress={handleKeyPress}
+                placeholder="Mesajınızı yazın..."
+                className="flex-1 bg-gray-900 text-white rounded-full px-6 py-3 border border-white/10 focus:border-indigo-500 focus:outline-none transition-colors placeholder:text-gray-500"
+                disabled={isTyping || isGeneratingPlan}
+              />
+              <button
+                onClick={handleSend}
+                disabled={!inputValue.trim() || isTyping || isGeneratingPlan}
+                className="bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-full px-6 py-3 font-semibold hover:shadow-lg hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+              >
+                Gönder
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Plan Display - Glassmorphism */}
+        {plan && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="mt-6 space-y-4"
+          >
+            <div className="bg-gradient-to-r from-green-500/10 to-emerald-500/10 border border-green-500/30 rounded-2xl p-6 text-center mb-6">
+              <div className="text-4xl mb-2">🎉</div>
+              <h3 className="text-2xl font-bold text-white mb-2">Planınız Hazır!</h3>
+              <p className="text-gray-300">İşte size özel hazırlanmış haftalık çalışma planınız</p>
+            </div>
+
+            {Object.entries(plan).map(([day, items]) => (
+              <motion.div
+                key={day}
+                initial={{ opacity: 0, x: -20 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: 0.1 }}
+                className="bg-gray-800/40 backdrop-blur-xl border border-white/10 rounded-2xl p-6 hover:border-indigo-500/30 transition-all"
+              >
+                <div className="flex items-center justify-between mb-4">
+                  <h3 className="text-2xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 to-purple-400">
+                    {day}
+                  </h3>
+                  {items.length > 0 && (
+                    <span className="bg-indigo-500/20 text-indigo-300 px-3 py-1 rounded-full text-sm font-semibold">
+                      {items.length} çalışma
+                    </span>
+                  )}
+                </div>
+
+                {items.length === 0 ? (
+                  <p className="text-gray-500 italic text-center py-4">Dinlenme günü 😌</p>
+                ) : (
+                  <div className="space-y-3">
+                    {items.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="bg-gray-900/50 rounded-xl p-4 border border-white/5 hover:border-indigo-500/20 transition-all group"
+                      >
+                        <div className="flex items-start gap-4">
+                          <div className="bg-gradient-to-br from-indigo-500 to-purple-600 text-white rounded-lg px-3 py-2 text-sm font-bold min-w-[100px] text-center">
+                            {item.saat}
+                          </div>
+                          <div className="flex-1">
+                            <h4 className="text-white font-semibold text-lg group-hover:text-indigo-400 transition-colors">
+                              {item.ders}
+                            </h4>
+                            <p className="text-gray-400 text-sm mt-1">{item.konu}</p>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </motion.div>
+            ))}
+
+            <div className="flex gap-4 mt-8">
+              <button
+                onClick={() => window.location.reload()}
+                className="flex-1 bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-full px-6 py-3 font-semibold hover:shadow-lg hover:scale-105 transition-all"
+              >
+                Yeni Plan Oluştur
+              </button>
+              <button
+                onClick={() => router.push('/')}
+                className="flex-1 bg-gray-800 text-white rounded-full px-6 py-3 font-semibold hover:bg-gray-700 transition-all border border-white/10"
+              >
+                Ana Sayfaya Dön
+              </button>
+            </div>
+          </motion.div>
+        )}
       </main>
-    </motion.div>
+    </div>
   );
 };
 
-export default CoachPage; 
+export default CoachPage;
