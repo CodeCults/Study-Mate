@@ -14,7 +14,9 @@ const CoachPage = () => {
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [plan, setPlan] = useState(null);
   const [conversationData, setConversationData] = useState({});
+  const [showStyleButtons, setShowStyleButtons] = useState(false);
   const messagesEndRef = useRef(null);
+  const initialMessageSent = useRef(false);
   const router = useRouter();
 
   useEffect(() => {
@@ -30,14 +32,15 @@ const CoachPage = () => {
     return () => subscription.unsubscribe();
   }, [router]);
 
-  // İlk mesaj
+  // İlk mesaj - sadece bir kez gönder
   useEffect(() => {
-    if (user && messages.length === 0) {
+    if (user && messages.length === 0 && !initialMessageSent.current) {
+      initialMessageSent.current = true;
       setTimeout(() => {
         addAIMessage("Merhaba! 👋 Ben senin kişisel Eğitim Koçunum. Sana özel, mükemmel bir haftalık çalışma planı hazırlamak için birkaç soru soracağım. Hazır mısın?");
       }, 500);
     }
-  }, [user]);
+  }, [user, messages.length]);
 
   // Auto scroll
   useEffect(() => {
@@ -52,13 +55,14 @@ const CoachPage = () => {
     setMessages(prev => [...prev, { type: 'user', text, timestamp: new Date() }]);
   };
 
-  const handleSend = async () => {
-    if (!inputValue.trim() || isTyping) return;
+  const handleSend = async (messageOverride = null) => {
+    const userMessage = messageOverride || inputValue.trim();
+    if (!userMessage || isTyping) return;
 
-    const userMessage = inputValue.trim();
     addUserMessage(userMessage);
     setInputValue('');
     setIsTyping(true);
+    setShowStyleButtons(false); // Butonları gizle
 
     try {
       // API'ye mesaj gönder
@@ -73,37 +77,65 @@ const CoachPage = () => {
       });
 
       const data = await response.json();
+      
+      console.log('API response data:', data);
 
       if (data.planReady) {
         // Plan hazır, planı oluştur
         setIsGeneratingPlan(true);
         addAIMessage(data.response);
+        setIsTyping(false); // Konuşma tamamlandı
         
-        // Plan oluşturma API'sine gönder
-        const planResponse = await fetch('/api/groq/plan', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ goals: data.finalData }),
-        });
+        try {
+          // Plan oluşturma API'sine gönder
+          const planResponse = await fetch('/api/groq/plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ goals: data.finalData }),
+          });
 
-        const planData = await planResponse.json();
-        setPlan(planData.plan);
-        setIsGeneratingPlan(false);
+          if (!planResponse.ok) {
+            const errorData = await planResponse.json();
+            throw new Error(errorData.error || 'Plan oluşturulamadı');
+          }
 
-        // Supabase'e kaydet
-        await supabase.from('weekly_plans').insert([
-          {
-            user_id: user.id,
-            goals: data.finalData,
-            plan_data: planData.plan,
-          },
-        ]);
+          const planData = await planResponse.json();
+          
+          if (!planData.plan) {
+            throw new Error('Plan verisi eksik');
+          }
+          
+          setPlan(planData.plan);
+          setIsGeneratingPlan(false);
+
+          // Supabase'e kaydet
+          const { error: insertError } = await supabase.from('weekly_plans').insert([
+            {
+              user_id: user.id,
+              goals: data.finalData,
+              plan_data: planData.plan,
+            },
+          ]);
+          
+          if (insertError) {
+            console.error('Supabase kayıt hatası:', insertError);
+          }
+        } catch (planError) {
+          console.error('Plan oluşturma hatası:', planError);
+          setIsGeneratingPlan(false);
+          addAIMessage(`Plan oluşturulurken bir hata oluştu: ${planError.message}. Lütfen tekrar deneyin.`);
+        }
       } else {
         // Devam eden sohbet
         setTimeout(() => {
           addAIMessage(data.response);
           setConversationData(data.conversationData);
           setIsTyping(false);
+          
+          // Eğer çalışma tarzı sorusu geldiyse, butonları göster (6. soru)
+          if (data.conversationData && data.conversationData.questionCount === 6) {
+            setShowStyleButtons(true);
+          }
         }, 800);
       }
     } catch (error) {
@@ -206,8 +238,39 @@ const CoachPage = () => {
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Style Selection Buttons */}
+        {showStyleButtons && !plan && (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-gray-800/80 backdrop-blur-sm border-x border-white/10 p-4 space-y-3"
+          >
+            <p className="text-gray-300 text-sm text-center mb-3">Çalışma tarzını seç:</p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => handleSend('1')}
+                disabled={isTyping}
+                className="bg-gradient-to-br from-blue-500 to-cyan-500 hover:from-blue-600 hover:to-cyan-600 text-white rounded-xl px-6 py-4 font-semibold hover:shadow-lg hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+              >
+                <div className="text-2xl mb-2">⏱️</div>
+                <div className="font-bold">Pomodoro</div>
+                <div className="text-xs opacity-80 mt-1">Kısa bloklar + molalar</div>
+              </button>
+              <button
+                onClick={() => handleSend('2')}
+                disabled={isTyping}
+                className="bg-gradient-to-br from-purple-500 to-pink-500 hover:from-purple-600 hover:to-pink-600 text-white rounded-xl px-6 py-4 font-semibold hover:shadow-lg hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
+              >
+                <div className="text-2xl mb-2">🎯</div>
+                <div className="font-bold">Uzun Oturumlar</div>
+                <div className="text-xs opacity-80 mt-1">Derin odaklanma</div>
+              </button>
+            </div>
+          </motion.div>
+        )}
+
         {/* Input Area */}
-        {!plan && (
+        {!plan && !showStyleButtons && (
           <div className="bg-gray-800/80 backdrop-blur-sm border-x border-b border-white/10 rounded-b-2xl p-4">
             <div className="flex gap-2">
               <input
@@ -220,7 +283,7 @@ const CoachPage = () => {
                 disabled={isTyping || isGeneratingPlan}
               />
               <button
-                onClick={handleSend}
+                onClick={() => handleSend()}
                 disabled={!inputValue.trim() || isTyping || isGeneratingPlan}
                 className="bg-gradient-to-r from-indigo-500 to-purple-600 text-white rounded-full px-6 py-3 font-semibold hover:shadow-lg hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:scale-100"
               >

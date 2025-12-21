@@ -15,11 +15,12 @@ export async function POST(request) {
 
         const supabase = createRouteHandlerClient({ cookies });
         const { data: { session } } = await supabase.auth.getSession();
-        if (!session) {
-            return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-        }
-
+        
+        console.log('Session check:', { hasSession: !!session, userId: session?.user?.id });
         console.log('Plan oluşturuluyor...', goals);
+        
+        // Session yoksa anonim kullanıcı olarak devam et (development için)
+        const userId = session?.user?.id || 'anonymous';
 
         // Subjects array varsa kullan, yoksa zorlandigiDersler'den oluştur
         let subjectsString = '';
@@ -35,6 +36,7 @@ export async function POST(request) {
 
             **STUDENT PROFILE & GOALS:**
             - **Target Exam:** ${goals.hedef}
+            - **Target Score/Rank:** ${goals.hedefPuan || 'Not specified'}
             - **Subjects & Details:** ${subjectsString}
             - **Difficult Subjects:** ${goals.zorlandigiDersler || 'None specified'}
             - **Daily Study Capacity:** Approximately ${goals.hours || '3'} hours.
@@ -87,16 +89,34 @@ export async function POST(request) {
 
         console.log('Plan başarıyla oluşturuldu');
 
-        const { data, error } = await supabase.from('weekly_plans').insert([{ user_id: session.user.id, goals: goals, plan_data: plan }]).select();
-        if (error) console.error('Supabase insert error:', error);
+        // Session varsa Supabase'e kaydet
+        if (session?.user?.id) {
+            const { data, error } = await supabase.from('weekly_plans').insert([{ 
+                user_id: session.user.id, 
+                goals: goals, 
+                plan_data: plan 
+            }]).select();
+            if (error) console.error('Supabase insert error:', error);
+        } else {
+            console.log('Session yok, plan Supabase\'e kaydedilmedi (sadece döndürülüyor)');
+        }
 
         return NextResponse.json({ plan, savedData: data });
 
     } catch (error) {
         console.error('Full GROQ or server error:', error);
+        console.error('Error details:', {
+            message: error.message,
+            code: error.code,
+            stack: error.stack
+        });
+        
         if (error.code === 'invalid_api_key' || (error.message && error.message.includes('Incorrect API key'))) {
-            return NextResponse.json({ error: 'Invalid GROQ API Key.' }, { status: 401 });
+            return NextResponse.json({ error: 'Geçersiz GROQ API Key.' }, { status: 401 });
         }
-        return NextResponse.json({ error: 'Failed to generate plan. The AI model may be overloaded. Please try again in a moment.' }, { status: 500 });
+        
+        return NextResponse.json({ 
+            error: error.message || 'Plan oluşturulamadı. Lütfen tekrar deneyin.' 
+        }, { status: 500 });
     }
 } 
